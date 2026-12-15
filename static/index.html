@@ -1,0 +1,629 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Parallel E-commerce Fraud & Duplicate Order Detection — PDC Prototype</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-row">
+        <div class="brand">
+          <div class="brand-icon" aria-hidden="true">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#5eead4" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="2" y="3" width="6" height="6" rx="1"></rect>
+              <rect x="2" y="15" width="6" height="6" rx="1"></rect>
+              <rect x="16" y="9" width="6" height="6" rx="1"></rect>
+              <path d="M8 6h4v6h4"></path>
+              <path d="M8 18h4v-6"></path>
+            </svg>
+          </div>
+          <div>
+            <div class="brand-kicker">Parallel &amp; Distributed Computing Prototype</div>
+            <h1 class="brand-title">Parallel E-commerce Fraud &amp; Duplicate Order Detection</h1>
+          </div>
+        </div>
+        <div class="header-pills">
+          <span class="pill" id="hw-pill">
+            <span class="pill-dot"></span>
+            Detecting hardware...
+          </span>
+          <span class="pill pill-dataset" id="dataset-pill">
+            No dataset loaded
+          </span>
+        </div>
+      </div>
+
+      <nav class="nav-tabs" role="tablist">
+        <button class="nav-tab active" data-tab="pipeline" role="tab">
+          1. Live Pipeline &amp; Detection
+        </button>
+        <button class="nav-tab" data-tab="benchmark" role="tab">
+          2. Benchmark Lab (Speedup &amp; Scaling)
+        </button>
+        <button class="nav-tab" data-tab="inspector" role="tab">
+          3. Flagged Orders Inspector <span class="tab-badge" id="flagged-tab-count">0</span>
+        </button>
+        <button class="nav-tab" data-tab="history" role="tab">
+          4. SQLite History &amp; Proposal Info
+        </button>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container">
+    <div class="disclaimer-bar">
+      <div>
+        <strong>Decision-Support Prototype:</strong>
+        Uses privacy-safe hashed identifiers and transparent, explainable rules. Flagged orders form a <strong>human review queue</strong>, not an automated payment block or definitive fraud verdict.
+      </div>
+      <div style="white-space: nowrap; font-weight: 700;">
+        Two-Stage Parallel Map &rarr; Global Aggregation
+      </div>
+    </div>
+
+    <!-- ==================== TAB 1: LIVE PIPELINE & DETECTION ==================== -->
+    <section id="tab-pipeline" class="tab-panel active">
+      <div class="grid-controls">
+        <!-- Dataset Card -->
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">Step 1: Order Dataset Loader &amp; Validator</h2>
+              <p class="card-subtitle">Generate synthetic orders with planted cross-partition anomalies, or upload your own CSV.</p>
+            </div>
+            <div class="segmented">
+              <button id="src-btn-synth" class="active" type="button">Synthetic Generator</button>
+              <button id="src-btn-csv" type="button">Upload CSV</button>
+            </div>
+          </div>
+
+          <div id="panel-synth">
+            <div class="form-grid">
+              <div class="field">
+                <label for="gen-orders">Order Count</label>
+                <input type="number" id="gen-orders" value="30000" min="100" max="250000" step="5000" />
+              </div>
+              <div class="field">
+                <label for="gen-ratio">Planted Anomaly Rate (%)</label>
+                <input type="number" id="gen-ratio" value="6" min="1" max="35" step="1" />
+              </div>
+              <div class="field">
+                <label for="gen-seed">Random Seed</label>
+                <input type="number" id="gen-seed" value="42" min="0" max="999999" />
+              </div>
+            </div>
+            <div class="checkbox-row">
+              <label>
+                <input type="checkbox" id="gen-shuffle" checked />
+                Shuffle records across partitions (tests Stage 2 cross-partition aggregation)
+              </label>
+            </div>
+            <div class="btn-row">
+              <button class="btn btn-teal" id="btn-generate" type="button">Generate Synthetic Dataset</button>
+              <a class="btn btn-secondary btn-sm" id="btn-download-csv" href="/api/dataset/download" style="display:none;">Download CSV</a>
+              <button class="btn btn-secondary btn-sm" id="btn-toggle-preview" type="button" style="display:none;">Preview Rows</button>
+            </div>
+          </div>
+
+          <div id="panel-csv" style="display:none;">
+            <div class="dropzone" id="csv-dropzone">
+              <strong>Drop a CSV file here or click to browse</strong>
+              <p>Required columns: <span class="mono">order_id, customer_id, product_id, order_timestamp, amount, device_id_hash, address_hash</span> (optional: <span class="mono">ip_hash, synthetic_label</span>)</p>
+              <input type="file" id="csv-file-input" accept=".csv,text/csv" style="display:none;" />
+            </div>
+          </div>
+
+          <div id="dataset-summary-box" style="display:none; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); font-size: 12.5px;"></div>
+          <div id="dataset-preview-wrap" style="display:none; margin-top: 12px;">
+            <div class="table-wrap" style="max-height: 220px; overflow-y: auto;">
+              <table id="dataset-preview-table"></table>
+            </div>
+          </div>
+        </div>
+
+        <!-- Execution & Rules Card -->
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">Step 2 &amp; 3: Parallel Execution &amp; Rule Thresholds</h2>
+              <p class="card-subtitle">Runs BOTH Sequential Baseline (1 process) &amp; Parallel Pool, then verifies 100% equivalence.</p>
+            </div>
+          </div>
+
+          <div class="field" style="margin-bottom: 12px;">
+            <label>Worker Processes (ProcessPoolExecutor)</label>
+            <div class="worker-chips" id="worker-chips"></div>
+          </div>
+
+          <div class="form-grid" style="margin-bottom: 8px;">
+            <div class="field">
+              <label for="pool-mode">Multiprocessing Pool Mode</label>
+              <select id="pool-mode">
+                <option value="warm" selected>Warm Worker Pool (Steady-State Speedup)</option>
+                <option value="cold">Cold Process Spawn (Includes OS Startup)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="cfg-hash-iters">SHA-256 Privacy Workload</label>
+              <select id="cfg-hash-iters">
+                <option value="1" selected>Standard Fingerprint (1 SHA-256 round)</option>
+                <option value="5">Hardened Key Stretch (5 rounds)</option>
+                <option value="15">Heavy Crypto Workload (15 rounds)</option>
+              </select>
+            </div>
+          </div>
+
+          <details class="rule-details">
+            <summary>Configure Detection Rules &amp; Scoring Weights (Proposal Section 7)</summary>
+            <div class="form-grid" style="margin-top: 12px;">
+              <div class="field">
+                <label for="cfg-dup-win">Duplicate Window (sec)</label>
+                <input type="number" id="cfg-dup-win" value="120" min="1" max="86400" />
+              </div>
+              <div class="field">
+                <label for="cfg-dup-pts">Duplicate Points</label>
+                <input type="number" id="cfg-dup-pts" value="40" min="0" max="100" />
+              </div>
+              <div class="field">
+                <label for="cfg-burst-win">Burst Window (sec)</label>
+                <input type="number" id="cfg-burst-win" value="600" min="10" max="86400" />
+              </div>
+              <div class="field">
+                <label for="cfg-burst-min">Burst Min Orders</label>
+                <input type="number" id="cfg-burst-min" value="3" min="2" max="50" />
+              </div>
+              <div class="field">
+                <label for="cfg-burst-pts">Burst Points</label>
+                <input type="number" id="cfg-burst-pts" value="25" min="0" max="100" />
+              </div>
+              <div class="field">
+                <label for="cfg-shared-min">Shared ID Min Accounts</label>
+                <input type="number" id="cfg-shared-min" value="2" min="2" max="20" />
+              </div>
+              <div class="field">
+                <label for="cfg-shared-pts">Shared ID Points</label>
+                <input type="number" id="cfg-shared-pts" value="20" min="0" max="100" />
+              </div>
+              <div class="field">
+                <label for="cfg-amt-thresh">Unusual Amount ($)</label>
+                <input type="number" id="cfg-amt-thresh" value="1500" min="10" step="50" />
+              </div>
+              <div class="field">
+                <label for="cfg-zscore">Outlier Z-Score</label>
+                <input type="number" id="cfg-zscore" value="2.5" min="1" max="6" step="0.1" />
+              </div>
+              <div class="field">
+                <label for="cfg-amt-pts">Unusual Amount Points</label>
+                <input type="number" id="cfg-amt-pts" value="15" min="0" max="100" />
+              </div>
+              <div class="field">
+                <label for="cfg-hi-thresh">High Priority Cutoff</label>
+                <input type="number" id="cfg-hi-thresh" value="50" min="10" max="100" />
+              </div>
+              <div class="field">
+                <label for="cfg-rev-thresh">Review Cutoff</label>
+                <input type="number" id="cfg-rev-thresh" value="25" min="1" max="90" />
+              </div>
+            </div>
+            <div class="checkbox-row">
+              <label><input type="checkbox" id="cfg-chk-dev" checked /> Device Hash</label>
+              <label><input type="checkbox" id="cfg-chk-ip" checked /> IP Hash</label>
+              <label><input type="checkbox" id="cfg-chk-addr" checked /> Address Hash</label>
+              <label><input type="checkbox" id="cfg-use-stat" checked /> Dataset Statistical Outlier (Mean + z&middot;&sigma;)</label>
+            </div>
+          </details>
+
+          <div class="btn-row">
+            <button class="btn btn-primary" id="btn-run-analysis" type="button" style="flex: 1;">
+              Run Sequential vs. Parallel Analysis
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Analysis Results Area -->
+      <div id="analysis-results" style="display:none;">
+        <!-- Step 4 Verification Banner -->
+        <div id="verify-banner" class="verify-banner pass"></div>
+
+        <!-- KPI Row -->
+        <div class="grid-4" style="margin-bottom: 20px;" id="kpi-row"></div>
+
+        <!-- Two-Stage Pipeline Visualizer -->
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">Live Two-Stage Processing Pipeline &amp; OS Worker Telemetry</h2>
+              <p class="card-subtitle">Real Python worker processes (<span class="mono">ProcessPoolExecutor</span>) showing OS Process IDs, balanced chunk distribution, and cross-partition global merge.</p>
+            </div>
+          </div>
+          <div class="pipeline-flow" id="pipeline-flow"></div>
+          <div style="font-size: 12.5px; font-weight: 700; color: var(--navy-900); margin-top: 8px;">
+            Active Worker Processes (Stage 1 Compute Telemetry)
+          </div>
+          <div class="worker-grid" id="worker-grid"></div>
+        </div>
+
+        <!-- Timing Breakdown + Detection Quality / Rules Breakdown -->
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Sequential vs. Parallel Timing Breakdown</h2>
+                <p class="card-subtitle">Compare Stage 1 parallel compute, IPC/spawn overhead, and Stage 2 serial aggregation.</p>
+              </div>
+            </div>
+            <div id="timing-breakdown"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Indicator Breakdown &amp; Detection Accuracy</h2>
+                <p class="card-subtitle">Rule hits across dataset plus ground-truth Precision / Recall when synthetic labels exist.</p>
+              </div>
+            </div>
+            <div id="indicator-quality-box"></div>
+          </div>
+        </div>
+
+        <!-- Top Flagged Orders Preview -->
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">Top Flagged Orders (Review Queue Preview)</h2>
+              <p class="card-subtitle">Click any row to inspect exact point-by-point rule explanations.</p>
+            </div>
+            <div class="btn-row" style="margin-top: 0;">
+              <button class="btn btn-teal btn-sm" id="btn-open-inspector" type="button">Open Full Inspector &rarr;</button>
+              <a class="btn btn-secondary btn-sm" href="/api/flagged/export">Export Flagged CSV</a>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Order ID</th>
+                  <th>Customer</th>
+                  <th>Amount</th>
+                  <th>Risk Score</th>
+                  <th>Priority</th>
+                  <th>Triggered Rules</th>
+                  <th>Partition</th>
+                  <th>Summary Reason</th>
+                </tr>
+              </thead>
+              <tbody id="top-flagged-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 2: BENCHMARK LAB ==================== -->
+    <section id="tab-benchmark" class="tab-panel">
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">Step 5: Multi-Size &amp; Multi-Worker Performance Benchmark Lab</h2>
+            <p class="card-subtitle">Measures wall-clock runtime, speedup (S = T<sub>seq</sub> / T<sub>par</sub>), parallel efficiency (E = S / P), and throughput across dataset sizes.</p>
+          </div>
+          <div class="btn-row" style="margin-top: 0;">
+            <button class="btn btn-secondary btn-sm" type="button" data-preset="quick">Quick Class Demo (5k, 25k, 60k)</button>
+            <button class="btn btn-secondary btn-sm" type="button" data-preset="proposal">Proposal Scale (10k, 50k, 100k)</button>
+            <button class="btn btn-secondary btn-sm" type="button" data-preset="overhead">Overhead Demo (2k, 15k, 50k)</button>
+          </div>
+        </div>
+
+        <div class="form-grid">
+          <div class="field">
+            <label for="bench-sizes">Dataset Sizes (comma-separated)</label>
+            <input type="text" id="bench-sizes" value="5000, 25000, 60000" />
+          </div>
+          <div class="field">
+            <label for="bench-workers">Parallel Worker Counts</label>
+            <input type="text" id="bench-workers" value="2, 4, 8" />
+          </div>
+          <div class="field">
+            <label for="bench-repeats">Repeats per Config (Averaged)</label>
+            <input type="number" id="bench-repeats" value="2" min="1" max="5" />
+          </div>
+          <div class="field">
+            <label for="bench-pool-mode">Pool Mode</label>
+            <select id="bench-pool-mode">
+              <option value="warm" selected>Warm Worker Pool (Steady-State)</option>
+              <option value="cold">Cold Spawn (Shows Small-Data Overhead)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="bench-hash-iters">SHA-256 Workload</label>
+            <select id="bench-hash-iters">
+              <option value="1" selected>Standard (1 round)</option>
+              <option value="5">Hardened (5 rounds)</option>
+              <option value="15">Heavy Compute (15 rounds)</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="btn-row">
+          <button class="btn btn-primary" id="btn-run-benchmark" type="button">Run Benchmark Experiments</button>
+          <a class="btn btn-secondary" id="btn-export-bench" href="/api/benchmark/export" style="display:none;">Export Benchmark CSV</a>
+        </div>
+      </div>
+
+      <div id="benchmark-results" style="display:none;">
+        <!-- Insights -->
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">Parallel Performance Insights &amp; Amdahl's Law Analysis</h2>
+            <span class="badge badge-clean" id="bench-equiv-badge">100% Exact Match Across All Runs</span>
+          </div>
+          <ul class="insight-list" id="bench-insights"></ul>
+        </div>
+
+        <!-- 4 Offline SVG Charts -->
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Execution Time (seconds)</h2>
+                <p class="card-subtitle">Lower is faster. Compares Sequential baseline (1 worker) vs Parallel workers.</p>
+              </div>
+            </div>
+            <div class="chart-container" id="chart-runtime"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Speedup (S = T<sub>seq</sub> / T<sub>par</sub>)</h2>
+                <p class="card-subtitle">Dashed line shows ideal linear scaling (S = P).</p>
+              </div>
+            </div>
+            <div class="chart-container" id="chart-speedup"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Parallel Efficiency (E = S / P %)</h2>
+                <p class="card-subtitle">Percentage of ideal per-core scaling retained after overhead &amp; Stage 2 merge.</p>
+              </div>
+            </div>
+            <div class="chart-container" id="chart-efficiency"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Throughput (Records / Second)</h2>
+                <p class="card-subtitle">Higher is better. Total end-to-end records processed per second.</p>
+              </div>
+            </div>
+            <div class="chart-container" id="chart-throughput"></div>
+          </div>
+        </div>
+
+        <!-- Full Results Table -->
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">Detailed Benchmark Measurements</h2>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Dataset Size</th>
+                  <th>Workers</th>
+                  <th>Mode</th>
+                  <th>Avg Time (s)</th>
+                  <th>Stage 1 (s)</th>
+                  <th>Stage 2 (s)</th>
+                  <th>Speedup</th>
+                  <th>Efficiency</th>
+                  <th>Throughput (rec/s)</th>
+                  <th>Exact Match</th>
+                </tr>
+              </thead>
+              <tbody id="bench-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 3: FLAGGED ORDERS INSPECTOR ==================== -->
+    <section id="tab-inspector" class="tab-panel">
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">Flagged Orders Review Queue &amp; Rule Inspector</h2>
+            <p class="card-subtitle">Search, filter, and click any flagged order to view complete rule attribution and privacy-safe hashes.</p>
+          </div>
+          <a class="btn btn-teal btn-sm" href="/api/flagged/export">Download All Flagged CSV</a>
+        </div>
+
+        <div class="form-grid" style="margin-bottom: 14px;">
+          <div class="field">
+            <label for="flt-search">Search Order / Customer / Product / Hash</label>
+            <input type="text" id="flt-search" placeholder="e.g. ORD-00012, CUST-021, dev_..." />
+          </div>
+          <div class="field">
+            <label for="flt-priority">Priority Tier</label>
+            <select id="flt-priority">
+              <option value="all">All Priorities</option>
+              <option value="high">High Priority (&ge; 50)</option>
+              <option value="review">Review (25 - 49)</option>
+              <option value="low">Low Priority (&lt; 25)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="flt-indicator">Triggered Rule</label>
+            <select id="flt-indicator">
+              <option value="all">All Rules</option>
+              <option value="possible_duplicate">Possible Duplicate (+40)</option>
+              <option value="rapid_burst">Rapid Order Burst (+25)</option>
+              <option value="shared_identifier">Shared Identifier (+20)</option>
+              <option value="unusual_amount">Unusual Amount (+15)</option>
+            </select>
+          </div>
+        </div>
+
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; font-size:12.5px; color:var(--text-secondary);">
+          <span id="inspector-count-label">Run an analysis in Tab 1 to populate the review queue.</span>
+          <div class="btn-row" style="margin-top:0;">
+            <button class="btn btn-secondary btn-sm" id="btn-prev-page" type="button" disabled>&larr; Prev</button>
+            <span id="page-label">Page 1</span>
+            <button class="btn btn-secondary btn-sm" id="btn-next-page" type="button" disabled>Next &rarr;</button>
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Order ID</th>
+                <th>Customer ID</th>
+                <th>Product</th>
+                <th>Timestamp</th>
+                <th>Amount</th>
+                <th>Score</th>
+                <th>Priority</th>
+                <th>Indicators</th>
+                <th>Partition</th>
+                <th>Synthetic Label</th>
+              </tr>
+            </thead>
+            <tbody id="inspector-tbody">
+              <tr><td colspan="10" class="empty-state">No analysis results yet. Go to Tab 1 and click "Run Sequential vs. Parallel Analysis".</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 4: HISTORY & PROPOSAL INFO ==================== -->
+    <section id="tab-history" class="tab-panel">
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">Saved Detection Runs (SQLite)</h2>
+              <p class="card-subtitle">Automatically persisted to local <span class="mono">pdc_runs.db</span>.</p>
+            </div>
+            <div class="btn-row" style="margin-top:0;">
+              <button class="btn btn-secondary btn-sm" id="btn-refresh-history" type="button">Refresh</button>
+              <button class="btn btn-danger-outline btn-sm" id="btn-clear-history" type="button">Clear History</button>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Time</th>
+                  <th>Dataset</th>
+                  <th>Rows</th>
+                  <th>Workers</th>
+                  <th>Speedup</th>
+                  <th>Flagged</th>
+                  <th>Match</th>
+                </tr>
+              </thead>
+              <tbody id="history-det-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">Saved Benchmark Runs (SQLite)</h2>
+              <p class="card-subtitle">Click "Load Charts" to reopen any saved benchmark experiment instantly in class.</p>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Time</th>
+                  <th>Sizes</th>
+                  <th>Workers</th>
+                  <th>Peak Speedup</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody id="history-bench-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- Proposal Reference Card -->
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">Detection Rules Reference (Proposal Section 7)</h2>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>Indicator</th><th>Rule Logic</th><th>Default Points</th></tr>
+              </thead>
+              <tbody>
+                <tr><td><strong>Possible Duplicate</strong></td><td>Same customer, product, amount &amp; SHA-256 fingerprint within configurable time window (default 120s).</td><td><strong>+40</strong></td></tr>
+                <tr><td><strong>Rapid Order Burst</strong></td><td>Multiple orders (&ge;3) from one customer within a short sliding window (default 600s), merged across partitions.</td><td><strong>+25</strong></td></tr>
+                <tr><td><strong>Shared Identifier</strong></td><td>Multiple distinct customer accounts (&ge;2) sharing the same device, IP, or address hash across partitions.</td><td><strong>+20</strong></td></tr>
+                <tr><td><strong>Unusual Amount</strong></td><td>Order exceeds fixed threshold ($1,500) or dataset statistical outlier boundary (Mean + 2.5&sigma;).</td><td><strong>+15</strong></td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p style="font-size:12.5px; color:var(--text-secondary); margin: 12px 0 0 0;">
+            <strong>Priority Tiers:</strong> &ge; 50 = <span class="badge badge-high">High Priority</span> &nbsp;|&nbsp; 25–49 = <span class="badge badge-review">Review</span> &nbsp;|&nbsp; &lt; 25 = <span class="badge badge-low">Low Priority</span>
+          </p>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2 class="card-title">Project Team &amp; Privacy Design (Section 9)</h2>
+          </div>
+          <div class="table-wrap" style="margin-bottom: 14px;">
+            <table>
+              <thead><tr><th>Team Member</th><th>Student ID</th></tr></thead>
+              <tbody id="team-tbody"></tbody>
+            </table>
+          </div>
+          <div style="font-size: 12.5px; color: var(--text-secondary); line-height: 1.6;">
+            <strong>Privacy-First Schema:</strong> Uses generated order IDs, pseudonymous customer tokens, and privacy-safe hashes (<span class="mono">device_id_hash</span>, <span class="mono">ip_hash</span>, <span class="mono">address_hash</span>) — zero raw PII or payment card credentials.
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div>Parallel E-commerce Fraud &amp; Duplicate Order Detection &bull; PDC Project Prototype</div>
+    <div>Muhammad Ali (20231-35259) &bull; Sohaib Ali Qadri (20221-33298) &bull; Soahaib Sheikh (20221-33285)</div>
+  </footer>
+
+  <!-- Order Forensic Detail Modal -->
+  <div class="modal-backdrop" id="order-modal">
+    <div class="modal-card">
+      <div class="card-header" style="margin-bottom: 12px;">
+        <div>
+          <h2 class="card-title" id="modal-order-title">Order Forensic Breakdown</h2>
+          <p class="card-subtitle" id="modal-order-sub"></p>
+        </div>
+        <button class="btn btn-secondary btn-sm" id="modal-close" type="button">Close &times;</button>
+      </div>
+      <div id="modal-order-body"></div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
